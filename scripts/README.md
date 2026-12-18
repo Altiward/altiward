@@ -15,10 +15,14 @@ Run these from the repository root, or use the corresponding Make target.
 | [`third-party-notices.mjs`](third-party-notices.mjs) | Generate or check shipped dependency notices and the licence allowlist |
 | [`brand/generate.sh`](brand/generate.sh) | Render committed app icons, Installer backgrounds, avatars and the social preview on macOS |
 | [`brand/export.sh`](brand/export.sh) | Export canonical assets to an explicit consumer directory, or check its copies |
+| [`retry_ci.py`](retry_ci.py) | Rerun a CI run's failed jobs once, with the diagnosed cause; the factory's merge uses it |
+| [`factory_merge_gate_report.py`](factory_merge_gate_report.py) | Measure a factory run's merge gates, CI waits and queueing from its job records |
 
 `make app-icon`, `make brand-sync`, `make brand-check`, `make notices`,
 `make notices-check` and `make azure-template` expose the common operations. Brand sources and output ownership
 are documented in [`assets/brand/`](../assets/brand/).
+
+The factory's own tests are in [`tests/`](tests/) (`python3 -m unittest discover -s scripts/tests`).
 
 Development services and seeding live in [`dev/`](../dev/), Azure provisioning in
 [`deploy/sentinel/`](../deploy/sentinel/), and Mac package installation scripts in

@@ -32,3 +32,9 @@ signing.key
 
 # Pester (deploy/intune) writes this with -CI
 testResults.xml
+
+# Software factory runtime state and job worktrees (AGENTS.md "Software factory");
+# the factory's skill, agents and scripts are checked in
+/factory/jobs/
+/.worktrees/
+__pycache__/

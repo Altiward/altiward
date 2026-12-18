@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+'use strict';
+// Screenshot pages of a job's running Altiward server for the factory's UI and
+// UX reviewers and builders: each path at 1440 and 375 px wide, light and dark.
+// Signs in to the console with a console token (the development one unless
+// --token or FACTORY_CONSOLE_TOKEN says otherwise), then waits for the
+// signed-in page (no sign-in screen, content in the main, no busy region or
+// "Loading..." text visible) and fails with one line if that never happens.
+// Resolves Playwright from this checkout's console/node_modules and starts
+// nothing but one headless browser.
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { createRequire } = require('module');
+
+const USAGE =
+  'Usage: factory/bin/screenshots --base-url <url> --out <dir> [--token <console token>] <path> [<path>...]';
+const WIDTHS = [1440, 375];
+const SCHEMES = ['light', 'dark'];
+const DEV_TOKEN = 'dev-console-token-001';
+// Where the console keeps a token sign-in (console/src/App.tsx, TOKEN_KEY).
+const TOKEN_KEY = 'altiward.consoleToken';
+const DEFAULT_READY_TIMEOUT_MS = 30000;
+const IDLE_TIMEOUT_MS = 10000;
+const POLL_MS = 100;
+
+function readyTimeout() {
+  const raw = process.env.SCREENSHOTS_READY_TIMEOUT_MS;
+  return /^[1-9][0-9]*$/.test(raw || '') ? Number(raw) : DEFAULT_READY_TIMEOUT_MS;
+}
+
+// Runs in the page: what keeps it from being the signed-in page, if anything.
+function pageState() {
+  const visible = (el) => el.checkVisibility({ visibilityProperty: true });
+  const signin = document.querySelector('.signin');
+  if (signin) {
+    if (signin.getAttribute('aria-busy') === 'true') return { kind: 'checking' };
+    const alert = signin.querySelector('[role="alert"]');
+    const heading = signin.querySelector('h1');
+    return {
+      kind: 'signin',
+      text: (alert && alert.textContent) || (heading && heading.textContent) || '',
+    };
+  }
+  const root = document.querySelector('main') || document.body;
+  if (!(root.innerText || '').trim()) return { kind: 'empty' };
+  if ([...document.querySelectorAll('[aria-busy="true"]')].some(visible)) {
+    return { kind: 'busy' };
+  }
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.nodeValue.trim();
+    if ((text === 'Loading...' || text === 'Loading\u2026') && visible(node.parentElement)) {
+      return { kind: 'text', text };
+    }
+  }
+  return { kind: 'ready' };
+}
+
+async function waitForReady(page, where) {
+  const deadline = Date.now() + readyTimeout();
+  let state;
+  for (;;) {
+    state = await page.evaluate(pageState);
+    if (state.kind === 'ready') break;
+    // The sign-in screen shows only once the console has checked the token and
+    // refused it, so it never clears by itself.
+    if (state.kind === 'signin') {
+      throw new Fail(
+        1,
+        `the console showed its sign-in screen ("${oneLine(state.text)}") on ${where}: is the token one the server accepts?`,
+      );
+    }
+    if (Date.now() >= deadline) {
+      const showing = {
+        checking: 'the sign-in check',
+        empty: 'an empty page',
+        busy: 'a busy region (aria-busy)',
+        text: `loading text ("${state.text}")`,
+      }[state.kind];
+      throw new Fail(1, `page was not ready on ${where}: still showing ${showing}`);
+    }
+    await page.waitForTimeout(POLL_MS);
+  }
+  // Panels load their details separately: let the requests settle, but never
+  // fail on a page that keeps polling.
+  await page.waitForLoadState('networkidle', { timeout: IDLE_TIMEOUT_MS }).catch(() => undefined);
+}
+
+class Fail extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function oneLine(text) {
+  return String(text).replace(/\s+/g, ' ').trim();
+}
+
+function parseArgs(argv) {
+  const opts = { baseUrl: undefined, out: undefined, token: undefined, paths: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--base-url' || arg === '--out' || arg === '--token') {
+      const value = argv[++i];
+      if (value === undefined) throw new Fail(2, `${arg} needs a value`);
+      if (arg === '--token') {
+        if (opts.token !== undefined) throw new Fail(2, '--token given twice');
+        if (!value.trim()) throw new Fail(2, '--token is empty');
+        opts.token = value;
+      } else if (arg === '--out') opts.out = value;
+      else opts.baseUrl = value;
+    } else if (arg.startsWith('--')) {
+      throw new Fail(2, `unknown option ${arg}`);
+    } else if (arg.startsWith('/')) {
+      opts.paths.push(arg);
+    } else {
+      throw new Fail(2, `path must start with /: ${arg}`);
+    }
+  }
+  if (!opts.baseUrl) throw new Fail(2, '--base-url is required');
+  let url;
+  try {
+    url = new URL(opts.baseUrl);
+  } catch {
+    throw new Fail(2, `--base-url is not a URL: ${opts.baseUrl}`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Fail(2, '--base-url must be an http: or https: URL');
+  }
+  if (!opts.out) throw new Fail(2, '--out is required');
+  if (opts.paths.length === 0) throw new Fail(2, 'give at least one path');
+  opts.token = opts.token || process.env.FACTORY_CONSOLE_TOKEN || DEV_TOKEN;
+  return opts;
+}
+
+/** Absolute `--out`, refused when it would sit inside any git working tree. */
+function checkOutDir(out) {
+  const abs = path.resolve(out);
+  let ancestor = abs;
+  while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor);
+  const git = spawnSync('git', ['-C', ancestor, 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8',
+  });
+  if (git.status === 0) {
+    throw new Fail(
+      2,
+      `--out ${abs} is inside a git checkout (${git.stdout.trim()}); use the session scratchpad or mktemp -d`,
+    );
+  }
+  return abs;
+}
+
+function slug(p) {
+  const s = p.replace(/^\//, '').replace(/[^A-Za-z0-9]+/g, '-');
+  return s === '' ? 'home' : s;
+}
+
+function loadPlaywright(checkout) {
+  try {
+    return createRequire(path.join(checkout, 'console', 'package.json'))('playwright');
+  } catch {
+    throw new Fail(1, `playwright is not installed: run npm ci in ${checkout}/console`);
+  }
+}
+
+function setToken([key, token]) {
+  try {
+    sessionStorage.setItem(key, token);
+  } catch {
+    // storage can throw on an opaque origin
+  }
+}
+
+async function launch(chromium, checkout) {
+  try {
+    return await chromium.launch({ headless: true });
+  } catch (error) {
+    if (/Executable doesn't exist/i.test(error.message)) {
+      throw new Fail(
+        1,
+        `Chromium is not installed: run npx --prefix ${checkout}/console playwright install chromium`,
+      );
+    }
+    throw new Fail(1, `Chromium could not be launched: ${oneLine(error.message)}`);
+  }
+}
+
+async function shoot(browser, opts, p, width, scheme) {
+  const target = new URL(p, opts.baseUrl).href;
+  const where = `${target} at ${width}px ${scheme}`;
+  const context = await browser.newContext({
+    viewport: { width, height: 900 },
+    colorScheme: scheme,
+    reducedMotion: 'reduce',
+    locale: 'en-GB',
+  });
+  try {
+    await context.addInitScript(setToken, [TOKEN_KEY, opts.token]);
+    const page = await context.newPage();
+    let response;
+    try {
+      response = await page.goto(target, { waitUntil: 'load', timeout: 60000 });
+    } catch (error) {
+      throw new Fail(1, `could not load ${where}: ${oneLine(error.message)}`);
+    }
+    if (!response || response.status() >= 400) {
+      throw new Fail(
+        1,
+        `could not load ${where}: status ${response ? response.status() : 'none'}`,
+      );
+    }
+    await waitForReady(page, where);
+    const file = path.join(opts.out, `${slug(p)}-${width}-${scheme}.png`);
+    await page.screenshot({ path: file, fullPage: true, animations: 'disabled' });
+    return file;
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}
+
+async function main(argv) {
+  const opts = parseArgs(argv);
+  opts.out = checkOutDir(opts.out);
+  const checkout = path.resolve(__dirname, '..', '..');
+  const { chromium } = loadPlaywright(checkout);
+  const browser = await launch(chromium, checkout);
+  const stop = (code) => () => {
+    browser.close().catch(() => undefined).finally(() => process.exit(code));
+  };
+  process.on('SIGINT', stop(130));
+  process.on('SIGTERM', stop(143));
+  try {
+    fs.mkdirSync(opts.out, { recursive: true });
+    const files = [];
+    for (const p of opts.paths) {
+      for (const width of WIDTHS) {
+        for (const scheme of SCHEMES) {
+          files.push(await shoot(browser, opts, p, width, scheme));
+        }
+      }
+    }
+    const line = `Chromium ${browser.version()}`;
+    fs.writeFileSync(path.join(opts.out, 'browser.txt'), `${line}\n`);
+    process.stdout.write(`Browser: ${line}\n${files.join('\n')}\n`);
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
+}
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stdout.write(`${USAGE}\n`);
+    process.exit(0);
+  }
+  main(argv).then(
+    () => process.exit(0),
+    (error) => {
+      const code = error instanceof Fail ? error.code : 1;
+      process.stderr.write(`screenshots: ${oneLine(error.message)}\n`);
+      process.exit(code);
+    },
+  );
+}

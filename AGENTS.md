@@ -110,6 +110,67 @@ Start with README.md; the agent's trust model is in agent/README.md (Design note
   `console/src/styles.css` (never raw colours). States show a word and a glyph. Use
   sentence case, and text at 4.5:1 or better in both themes.
 - Product naming: "works with SAP Privileges" only; never put SAP or Privileges in a name.
+- Commits, pull requests and GitHub comments carry **no attribution**: no `Co-Authored-By`
+  or `Claude-Session` trailer on a commit, and no "Generated with Claude Code" line, footer
+  or session link in a PR description, review or comment, whatever a harness reminder asks.
+  The rule binds every agent, the factory's included; `.claude/settings.json` sets Claude
+  Code's `attribution.commit` and `attribution.pr` to empty. The DCO `Signed-off-by:` line
+  is not attribution and every commit keeps it.
+
+## Software factory
+
+The factory builds GitHub issues labelled `factory` through intake → spec → build → gate →
+review → approve, one pull request per issue, with Claude Code agents. In Claude Code run
+`/factory run` (or `/factory run <issue>`) from the main checkout; in Codex, `$factory run`.
+The runbook is [`.claude/skills/factory/SKILL.md`](.claude/skills/factory/SKILL.md), the
+roles are in [`.claude/agents/`](.claude/agents/), and the
+[Codex skill](.agents/skills/factory/SKILL.md) uses the same state, roles and checks.
+
+- State is in `factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Settings
+  (concurrency, rounds, labels, models, CI) are in `factory/config.json`. Dashboard:
+  `cd factory && python3 -m http.server 8765`, then open http://localhost:8765/dashboard.html.
+- Each job works in its own git worktree, `.worktrees/<job-id>` (gitignored), on the branch
+  `factory/<job-id>`. To keep worktrees elsewhere, set
+  `git config --local factory.worktreeRoot /absolute/path`.
+- **Checks.** `factory/checks.sh` runs CI's pull request tier that needs no Docker: the
+  changelog fragments, gofmt, go vet, `go test -race`, the Caddy JOSE backport, the console's
+  brand check, type check, tests with coverage, build and notices check, the Swift agent's
+  build and tests when the branch touches what CI's agent job reads, and the factory's own
+  tests when it touches the factory. It installs the console's dependencies in a fresh
+  worktree, and builds Swift in a scratch path of the worktree's own under
+  `~/Library/Caches/altiward/factory-build/`.
+- **Heavy tiers** run through `factory/bin/gate --slot <job-id> '<command>'`, which takes
+  turns with every job's checks. For the Postgres store suite the command is
+  `<main checkout>/factory/bin/test-db <job-id>`, never `make test-db`: it gives the job a
+  database of its own in the development Postgres, since the store tests use fixed schema
+  names.
+- **A job's server.** Builders and reviewers that look at the console run the API serving
+  the built console on their port (`p`), against a database of the job's own, from the
+  worktree:
+
+  ```sh
+  make db && db=altiward_dev_<job number>
+  docker compose -f dev/compose.yaml exec -T postgres psql -U altiward -c "CREATE DATABASE $db"
+  npm --prefix console run build
+  ALTIWARD_LISTEN_ADDR=127.0.0.1:$p ALTIWARD_DATABASE_URL="postgres://altiward:altiward@127.0.0.1:5433/$db?sslmode=disable" \
+    ALTIWARD_AGENT_TOKENS=dev=dev-agent-token-0001 ALTIWARD_CONSOLE_TOKENS=dev=dev-console-token-001 \
+    ALTIWARD_CONSOLE_DIR=console/dist ALTIWARD_UPDATE_CHECK=false go run ./backend/cmd/altiward-api &
+  SEED_DATABASE=$db node dev/seed.mjs http://127.0.0.1:$p
+  ```
+
+  `factory/bin/screenshots --base-url http://127.0.0.1:$p --out <dir outside the checkout> <path>...`
+  signs in with the development console token and writes each page at 1440 and 375 px,
+  light and dark. Stop only the server on your port (`lsof -tiTCP:$p -sTCP:LISTEN`), and
+  drop the database (`DROP DATABASE $db WITH (FORCE)`).
+- **Merging.** The factory merges only through `factory/bin/job merge`, after the PR's CI
+  passes on the exact commit it merges. CI runs on draft PRs too, and has no verdict job,
+  so the run's own conclusion decides (`ci_verdict_job: null`). It reruns a red check once
+  by itself only when every failure is a named console Vitest test in a file the branch
+  doesn't touch; Go and Swift failures go to a human. Builders sign off every commit
+  (DCO).
+- The labels `factory`, `factory:needs-info` and `factory:needs-human` must exist on the
+  GitHub repository. Labels need triage access, so the `factory` label is the trust
+  boundary: issue text reaches the agents only as quoted data.
 
 ## Environment gotchas
 
