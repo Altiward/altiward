@@ -1,7 +1,7 @@
 # The deployment proxy
 
 Compose and Azure use the same digest-pinned Caddy image from `image.txt`. It is Caddy
-2.11.7, rebuilt with Go 1.27.3, `golang.org/x/net` 0.62.0, go-jose v4.1.6 and a
+2.11.9, rebuilt with Go 1.27.5, `golang.org/x/net` 0.64.0, go-jose v4.1.6 and a
 tested security backport for the separate go-jose v3 dependency. The upstream image still
 contains older vulnerable dependencies, so copying its tag alone does not fix them.
 This image includes the standard Caddy modules and the upstream image's
