@@ -1,0 +1,856 @@
+#!/usr/bin/env python3
+"""The deterministic gate: does the job's branch pass the repo's checks?
+
+Usage:
+  gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL
+  gate <job-id> --merge    same, as round-N/merge-checks.md (job merge runs it)
+  gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure;
+                           bounded, it refuses a stop with the builder's own run in flight
+  gate --check <job-id>    run the checks detached under the job's lock, or keep waiting for that
+                           run, and print their output (builders)
+  gate --check-start <job-id>
+                           start or attach to a detached checks run and return immediately
+  gate --check-wait <job-id>
+                           read the detached checks result without starting or consuming a run
+  gate --slot <job-id> <command>
+                           start a heavy shell command (the integration tier, Playwright) in the
+                           job's worktree, holding a machine-wide checks slot, and wait for it (builders)
+  gate --slot-wait <job-id>
+                           keep waiting for the job's slot run and print its result (builders)
+  gate --slot-start <job-id> <command>
+                           start a detached heavy command and return immediately
+
+The gate runs the main checkout's factory/checks.sh inside the job's worktree,
+so a branch can't change the checks it is judged by. It also fails when the
+branch modifies or deletes a file matching config.json `protected_paths`
+(fnmatch patterns, where `*` also matches `/`). Adding new files is fine.
+
+Runs of checks.sh never overlap in one worktree: the hook and the gate take the
+job's lock, so a gate started while the builder's stop hook is still running
+waits for it instead of colliding with it (two vitest runs share a coverage
+folder). Whoever holds the job's lock names itself (gate, check or hook) in
+`.checks-holder.json` beside it. Across worktrees, at most config.json
+`checks_concurrency` runs go at once (default 1), counting builders' `--slot`
+runs, because parallel runs on one machine time out each other's tests.
+
+Builders call `--check`, `--slot` and `--slot-wait` from the Bash tool, whose calls
+end after 10 minutes, and an agent that sits idle for 10 minutes is stopped as
+stalled. So none of the three blocks for longer than about 9 minutes. `--check`
+and `--slot` start their run detached from the caller, so it survives a call
+that ends and even the builder itself. `--check` waits up to CHECK_WAIT_S from
+its start, counting the wait for the job's lock, a slot and the run, then exits
+75 while the run carries on; the same command, run again, picks up the wait and
+never starts a second run. A result that finished between calls is reported
+once, with its start time and commit, and the next call starts a fresh run. Its
+state and output are in the job folder (`check-run.json`, `check-run.log`).
+`--slot` waits up to SLOT_WAIT_S, then exits 75 while the command keeps going,
+and `--slot-wait` picks up the wait (`slot-run.json`, `slot-run.log`).
+
+The stop hook runs after a builder has replied, under the same 10-minute stall
+watchdog, so it doesn't run for more than about 9 minutes either. It waits for
+the job's lock and a slot only until HOOK_QUEUE_S from its start, and kills a
+checks.sh run still going at HOOK_LIMIT_S with everything it started. When
+either happens it gives up: the builder stops, no pass is recorded, and the
+gate runs the checks itself. It refuses a stop (exit 2) while the builder's own
+`--slot` or `--check` run is still in flight, naming the command to wait it out
+with, and lets the builder stop at once, running nothing, while the gate holds
+the job. Each hook run appends one line to `hook-runs.log` in the job folder:
+its start and end, the commit, the seconds it waited for the job's lock and a
+slot, how long checks.sh ran and the outcome.
+
+Two append-only JSONL logs record what happened and when, one JSON object per
+line, each line written with a single `os.write` to an O_APPEND file so
+concurrent writers can't interleave. Both fail open: a log that is missing,
+unwritable or corrupt never changes an exit status, output, verdict or file.
+- `jobs/<id>/events.jsonl`, the job's events. factory/bin/job writes the
+  approval, merge-attempt, sync, PR ready, CI, merge, resync and needs-human
+  events. `gate --merge` adds `merge-gate-started` (`commit`) and
+  `merge-gate-finished` (`commit`, `verdict`, `exit`, `seconds`, and
+  `queued_seconds`: the wait for the job's lock plus a slot). Every line has
+  `at` (UTC), `event`, `job`, `round` and `attempt`, the count of the round's
+  `merge-started` lines.
+- `jobs/.checks/slots.jsonl`, machine-wide: an `acquired` and a `released` line
+  each time a checks slot is taken and let go, with `at`, `job`, `kind` (gate,
+  merge-gate, check, hook or slot), `pid`, `slot` (the slot-<i>.lock index)
+  and, on `acquired`, `queued_seconds`. `released` marks when the gate process
+  let go of its handle; checks.sh and its children inherit the lock and may hold
+  it a little longer. A holder that is killed leaves an `acquired` line with no
+  `released` line, and nothing repairs it.
+
+A passing builder or hook run is recorded with its commit and the checks.sh it ran. When
+the gate is asked to judge that same commit, with a clean worktree and an
+unchanged checks.sh, it reuses that result instead of running the checks a
+second time. Failing runs are never reused, and `--merge` always runs fresh.
+
+A checks.sh run that outlives config.json `checks_timeout_s` (default 1800,
+against a normal run of six to seven minutes) is killed with everything it
+started, and counts as a failure whose log ends with the timeout. A hung test
+would otherwise hold the machine-wide slot, and every job's checks with it,
+indefinitely.
+"""
+
+import fcntl
+import fnmatch
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FACTORY = REPO / "factory"
+CONFIG = json.loads((FACTORY / "config.json").read_text())
+CHECKS = FACTORY / "checks.sh"
+TAIL = 80
+SLOTS = max(1, int(CONFIG.get("checks_concurrency", 1)))
+# A checks.sh run past this is hung, not slow: it is killed and fails.
+CHECKS_TIMEOUT_S = int(CONFIG.get("checks_timeout_s", 1800))
+# The exit code a timed-out run reports, as timeout(1) does.
+TIMED_OUT = 124
+# Exit code for "not finished yet, call again" (EX_TEMPFAIL).
+AGAIN = 75
+# How long one builder call may block, inside the Bash tool's 10-minute limit.
+SLOT_WAIT_S = int(os.environ.get("FACTORY_SLOT_WAIT_S", 540))
+# How long one `--check` call may block, counting the queue and the run; checks.sh
+# itself takes six to seven minutes.
+CHECK_WAIT_S = int(os.environ.get("FACTORY_CHECK_WAIT_S", 540))
+# The stop hook's whole run, from its start, inside the harness's 10-minute stall watchdog.
+HOOK_LIMIT_S = int(os.environ.get("FACTORY_HOOK_LIMIT_S", 540))
+# The latest point after its start at which the stop hook may start checks.sh.
+HOOK_QUEUE_S = int(os.environ.get("FACTORY_HOOK_QUEUE_S", 240))
+SLOT_TAIL = 150
+
+
+def die(msg):
+    print(f"gate: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def git(worktree, *args):
+    res = subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True)
+    if res.returncode != 0:
+        die(f"`git {' '.join(args)}` failed: {res.stderr.strip()}")
+    return res.stdout
+
+
+def protected_changes(worktree):
+    """Existing files under protected_paths that the branch modified or deleted."""
+    diff = git(worktree, "diff", "--name-status", f"origin/{CONFIG['base_branch']}...HEAD")
+    hits = []
+    for line in diff.splitlines():
+        status, *paths = line.split("\t")
+        if status.startswith("A"):
+            continue
+        old = paths[0]  # for renames and copies, the original path
+        if any(fnmatch.fnmatch(old, pattern) for pattern in CONFIG["protected_paths"]):
+            hits.append(f"{status[0]} {old}")
+    return hits
+
+
+def checks_sha():
+    return hashlib.sha256(CHECKS.read_bytes()).hexdigest()
+
+
+def _at_front(ticket):
+    """An older, live ticket blocks admission until its optional hook deadline."""
+    for older in sorted(ticket.parent.glob("wait-*.lock")):
+        if older >= ticket:
+            break
+        try:
+            with older.open("rb") as lease:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    deadline = lease.read()
+                    if not deadline or time.monotonic() < float(deadline):
+                        return False
+                    # Skip expired live tickets. Their owners will unlink them on exit.
+                else:
+                    older.unlink(missing_ok=True)  # abandoned by an interrupted worker
+        except FileNotFoundError:
+            continue  # its worker has just acquired a slot or left the queue
+    return True
+
+
+def _slot(until=None):
+    """Join the FIFO after taking the job lock. Only the head may take a numbered slot."""
+    locks = FACTORY / "jobs" / ".checks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as waiting:
+        # Serialise registration only. A live ticket pins the sequence above it,
+        # even if every older worker departs before its next admission attempt.
+        with (locks / "register.lock").open("a") as register:
+            if not _lock_job(register, until):
+                return None
+            last = max(locks.glob("wait-*.lock"), default=None)
+            number = int(last.stem[5:]) + 1 if last else 1
+            ticket = locks / f"wait-{number:020d}.lock"
+            lease = waiting.enter_context(ticket.open("x"))
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            waiting.callback(ticket.unlink, missing_ok=True)
+            if until is not None:
+                # Publish before releasing the registration lock so every later
+                # ticket can read the whole deadline, even while this worker sleeps.
+                lease.write(str(until))
+                lease.flush()
+        while until is None or time.monotonic() < until:
+            if _at_front(ticket):
+                for i in range(SLOTS):
+                    slot = (locks / f"slot-{i}.lock").open("a")
+                    try:
+                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        slot.close()
+                        continue
+                    if until is not None and time.monotonic() >= until:
+                        slot.close()
+                        return None
+                    return slot
+            time.sleep(0.25 if until is None else min(0.25, max(0, until - time.monotonic())))
+    return None
+
+
+def _append(path, record):
+    """Append one JSON line with a single write. Fails open: any error is swallowed."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, (json.dumps({"at": _now(), **record}) + "\n").encode())
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def _slot_event(event, job_id, kind, slot, queued=None):
+    """A line in jobs/.checks/slots.jsonl for a slot taken or let go."""
+    try:
+        record = {"event": event, "job": job_id, "kind": kind, "pid": os.getpid(),
+                  "slot": int(Path(slot.name).stem.split("-")[1])}
+        if queued is not None:
+            record["queued_seconds"] = round(queued, 2)
+    except Exception:
+        return
+    _append(FACTORY / "jobs" / ".checks" / "slots.jsonl", record)
+
+
+def _job_event(job_id, n, event, **fields):
+    """A line in the job's events.jsonl for round `n`. Its attempt is the count of
+    that round's merge-started lines, which factory/bin/job writes."""
+    path = FACTORY / "jobs" / job_id / "events.jsonl"
+    try:
+        attempt = 0
+        if path.exists():
+            for line in path.read_text().splitlines():
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                attempt += e.get("event") == "merge-started" and e.get("round") == n
+    except Exception:
+        attempt = None
+    _append(path, {"event": event, "job": job_id, "round": n, "attempt": attempt, **fields})
+
+
+def _lock_job(job_lock, until=None):
+    """Take the job's lock. With `until` (a time.monotonic() value), poll for it
+    without blocking and give up then. Returns whether the lock is held."""
+    if until is None:
+        fcntl.flock(job_lock, fcntl.LOCK_EX)
+        return True
+    while time.monotonic() < until:
+        try:
+            fcntl.flock(job_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            time.sleep(min(0.25, max(0, until - time.monotonic())))
+    return False
+
+
+def _holder_path(job_id):
+    return FACTORY / "jobs" / job_id / ".checks-holder.json"
+
+
+def _lock_holder(job_id):
+    """Who holds the job's lock, from the holder file, when it is held by a live process."""
+    with open(FACTORY / "jobs" / job_id / ".checks.lock", "w") as job_lock:
+        try:
+            fcntl.flock(job_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return None
+        except BlockingIOError:
+            pass
+    try:
+        holder = json.loads(_holder_path(job_id).read_text())
+    except (OSError, ValueError):
+        return None
+    pid = holder.get("pid")
+    return holder if isinstance(pid, int) and pid > 0 and _alive(pid) else None
+
+
+def run_checks(job_id, worktree, by, reuse=None, after=None,
+               queue_by=None, run_by=None, waits=None, log_file=None, started=None, kind=None):
+    """Run checks.sh in the worktree, holding the job's lock and a machine-wide slot.
+
+    `by` (gate, check or hook) goes in the holder file, written while the job's
+    lock is held, so the stop hook can tell who has it.
+    `reuse`, when given, is called once the job's lock is held (so after any
+    stop-hook run has finished); a record it returns replaces the run.
+    `after(code, log, seconds)`, when given, runs before the lock is released.
+    `queue_by` and `run_by` (time.monotonic() values) bound the stop hook: it waits
+    for the job's lock and a slot until `queue_by`, past which nothing runs and the
+    result is None, and checks.sh is killed at `run_by`, its code then None.
+    `waits`, when given, is filled with the seconds waited for the job's lock
+    ("lock") and a slot ("slot"), and what a None result gave up on ("gave_up").
+    `log_file`, when given (the detached `--check` run), takes checks.sh's output.
+    The checks inherit the job and slot locks even if this process dies.
+    `started()`, when given, is called once both are held, just before checks.sh starts.
+    `kind` names the run in slots.jsonl, `by` when not given (merge-gate for `gate --merge`).
+    Returns (code, log, seconds, reused record or None), or None."""
+    waits = {} if waits is None else waits
+    with open(FACTORY / "jobs" / job_id / ".checks.lock", "w") as job_lock:
+        start = time.monotonic()
+        held = _lock_job(job_lock, queue_by)
+        waits["lock"] = time.monotonic() - start
+        if not held:
+            waits["gave_up"] = "lock"
+            return None
+        holder = _holder_path(job_id)
+        holder.write_text(json.dumps({"by": by, "pid": os.getpid(), "since": _now()}) + "\n")
+        try:
+            rec = reuse() if reuse else None
+            if rec:
+                log = Path(rec["log"]).read_text() if Path(rec["log"]).exists() else ""
+                return 0, log, rec["seconds"], rec
+            start = time.monotonic()
+            slot = _slot(queue_by)
+            waits["slot"] = time.monotonic() - start
+            if slot is None:
+                waits["gave_up"] = "slot"
+                return None
+            _slot_event("acquired", job_id, kind or by, slot, waits["lock"] + waits["slot"])
+            try:
+                if started:
+                    started()
+                start = time.monotonic()
+                if queue_by is not None and start >= queue_by:
+                    waits["gave_up"] = "slot"
+                    return None
+                held_fds = (job_lock.fileno(), slot.fileno())
+                code, log = _run_checks_sh(worktree, None if run_by is None else run_by - start,
+                                           log_file, held_fds)
+                out = (code, log, round(time.monotonic() - start, 2))
+                if after:
+                    after(*out)
+                return (*out, None)
+            finally:
+                slot.close()
+                _slot_event("released", job_id, kind or by, slot)
+        finally:
+            holder.unlink(missing_ok=True)
+
+
+def _kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _run_checks_sh(worktree, limit=None, log_file=None, held_fds=()):
+    """Run checks.sh in its own process group, killing the group past CHECKS_TIMEOUT_S.
+
+    With `limit` (seconds, the stop hook's bound) shorter than that, a run killed
+    at the limit returns code None: stopped, not failed.
+    checks.sh inherits `held_fds` and its group is killed once it exits. With
+    `log_file`, it writes its output there; only a timeout note is returned.
+    Returns (exit code, combined output). Killing only bash would leave a hung
+    pytest or vitest running, still holding the worktree and the machine."""
+    bounded = limit is not None and limit < CHECKS_TIMEOUT_S
+    proc = subprocess.Popen(["bash", str(CHECKS)], cwd=worktree,
+                            stdout=subprocess.PIPE if log_file is None else log_file,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                            pass_fds=held_fds)
+    try:
+        log, _ = proc.communicate(timeout=max(0, limit) if bounded else CHECKS_TIMEOUT_S)
+        _kill_group(proc.pid)
+        return proc.returncode, log or ""
+    except subprocess.TimeoutExpired:
+        _kill_group(proc.pid)
+        log, _ = proc.communicate()
+        if bounded:
+            return None, log or ""
+        return TIMED_OUT, (log or "") + (
+            f"\n\ngate: checks.sh was still running after {CHECKS_TIMEOUT_S}s (config.json "
+            f"checks_timeout_s), so it was killed with everything it started. A normal run takes "
+            f"six to seven minutes: look at the last step above for the test that hung.\n")
+
+
+def pass_record(job_id):
+    return FACTORY / "jobs" / job_id / ".checks-pass.json"
+
+
+def reusable_pass(job_id, worktree, commit):
+    """The passing run for this commit, if the gate may reuse it."""
+    rec = _read_state(pass_record(job_id))
+    if not rec or not Path(rec.get("log", "")).is_file():
+        return None
+    if (rec.get("commit") == commit and rec.get("checks_sha") == checks_sha()
+            and clean_head(worktree) == commit):
+        return rec
+    return None
+
+
+def clean_head(worktree):
+    if git(worktree, "status", "--porcelain").strip():
+        return None
+    return git(worktree, "rev-parse", "HEAD").strip()
+
+
+def record_pass(job_id, worktree, source, commit, sha, code, seconds, read_log):
+    """Save the evidence under the job lock, before another run can replace its log."""
+    if code is None:
+        return  # a bounded hook without a verdict leaves any previous pass in place
+    path = pass_record(job_id)
+    if code != 0 or commit is None or clean_head(worktree) != commit or checks_sha() != sha:
+        path.unlink(missing_ok=True)
+        return
+    log_path = path.with_suffix(".log")
+    log_path.write_text(read_log())
+    _write_state(path, {"commit": commit, "checks_sha": sha, "seconds": seconds,
+                        "log": str(log_path), "at": _now(), "source": source})
+
+
+def gate(job_id, merge):
+    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    worktree = job["worktree"]
+    if job["round"] < 1:
+        die(f"{job_id} hasn't started a build round")
+    round_dir = FACTORY / "jobs" / job_id / f"round-{job['round']}"
+    commit = git(worktree, "rev-parse", "HEAD").strip()
+    protected = protected_changes(worktree)
+    reuse = None if merge else (lambda: reusable_pass(job_id, worktree, commit))
+    waits = {}
+    if merge:
+        _job_event(job_id, job["round"], "merge-gate-started", commit=commit)
+    code, log, seconds, reused = run_checks(job_id, worktree, "gate", reuse, waits=waits,
+                                            kind="merge-gate" if merge else None)
+    source = "builder's check run" if reused and reused.get("source") == "check" else "stop-hook run"
+    timing = (f" (the {source} at {reused['at']}, same commit and checks.sh)" if reused else
+              f", queued {waits['lock'] + waits['slot']:.2f}s")
+    verdict = "PASS" if code == 0 and not protected else "FAIL"
+    name = "merge-checks" if merge else "checks"
+    (round_dir / f"{name}.log").write_text(log)
+    tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
+    summary = [
+        f"checks.sh {'passed' if code == 0 else f'failed with exit {code}'} in {seconds}s"
+        + timing,
+        f"Protected paths: {'changed: ' + ', '.join(protected) if protected else 'none changed'}",
+        f"Commit {commit[:7]}" + (", synced with the latest main before merging" if merge else ""),
+    ]
+    (round_dir / f"{name}.md").write_text(
+        f"GATE: {verdict}\nCOMMIT: {commit}\n\n"
+        "## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n"
+        "## Protected paths\n"
+        + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
+        + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
+    )
+    if merge:
+        _job_event(job_id, job["round"], "merge-gate-finished", commit=commit, verdict=verdict, exit=code,
+                   seconds=seconds, queued_seconds=round(waits["lock"] + waits["slot"], 2))
+    print(f"GATE: {verdict} ({job_id} round {job['round']}, checks.sh exit {code} in {seconds}s"
+          + (f", reused the {source}" if reused else timing)
+          + (f", protected paths changed: {', '.join(protected)}" if protected else "") + ")")
+    sys.exit(0 if verdict == "PASS" else 1)
+
+
+def hook():
+    """The builder's stop hook, bounded by HOOK_QUEUE_S and HOOK_LIMIT_S from its start."""
+    started, t0 = _now(), time.monotonic()
+    event = json.load(sys.stdin)
+    with open(Path(event["agent_transcript_path"]).expanduser()) as f:
+        content = json.loads(f.readline())["message"]["content"]
+    prompt = content if isinstance(content, str) else " ".join(b.get("text", "") for b in content)
+    job_id = prompt.split("Job: ", 1)[1].split(".", 1)[0]
+    folder = FACTORY / "jobs" / job_id
+    commit = None
+    waits = {}
+
+    def note(outcome, ran=None):
+        """Append this run's line to hook-runs.log; failing to write it never fails the hook."""
+        line = (f"{started} {_now()} commit {commit[:7] if commit else '-'} "
+                f"lock {int(waits.get('lock', 0))}s slot {int(waits.get('slot', 0))}s "
+                f"checks {'-' if ran is None else f'{int(ran)}s'} {outcome}\n")
+        try:
+            with open(folder / "hook-runs.log", "a") as log:
+                log.write(line)
+        except OSError:
+            pass
+
+    if event.get("stop_hook_active"):
+        note("skipped: second stop")
+        sys.exit(0)  # one nudge per stop; the gate decides
+    job = json.loads((folder / "job.json").read_text())
+    worktree = job["worktree"]
+    commit = git(worktree, "rev-parse", "HEAD").strip()
+    gate_cmd = FACTORY / "bin" / "gate"
+
+    if _in_flight(_read_slot_state(job_id)):
+        note("refused: slot run in flight")
+        print(f"A `gate --slot` run you started for {job_id} is still in flight. Run "
+              f"`{gate_cmd} --slot-wait {job_id}` in the foreground until it prints its result "
+              f"(again each time it exits 75), then finish and reply again.", file=sys.stderr)
+        sys.exit(2)
+    holder = _lock_holder(job_id)
+    check_run = _read_state(_check_paths(job_id)[0])
+    if _in_flight(check_run) or (holder and holder.get("by") == "check"):
+        note("refused: check run in flight")
+        print(f"A `gate --check` run is still going for {job_id}. Run `{gate_cmd} --check {job_id}` "
+              f"again in the foreground until it gives a pass or a fail, then finish and reply again.",
+              file=sys.stderr)
+        sys.exit(2)
+    if holder and holder.get("by") == "gate":
+        note("skipped: the gate holds the job")
+        sys.exit(0)  # the orchestrator's gate is judging the job
+
+    checked_head, sha = None, None
+
+    def running():
+        nonlocal checked_head, sha
+        checked_head, sha = clean_head(worktree), checks_sha()
+
+    def record(code, log, seconds):
+        record_pass(job_id, worktree, "hook", checked_head, sha, code, seconds, lambda: log)
+
+    result = run_checks(job_id, worktree, "hook", after=record, queue_by=t0 + min(HOOK_QUEUE_S, HOOK_LIMIT_S),
+                        run_by=t0 + HOOK_LIMIT_S, waits=waits, started=running)
+    if result is None:  # no verdict in time: the gate runs the checks itself
+        note("gave up: job lock busy" if waits.get("gave_up") == "lock" else "gave up: no checks slot")
+        sys.exit(0)
+    code, log, seconds, _ = result
+    if code is None:
+        note(f"gave up: stopped at the {HOOK_LIMIT_S}s bound", seconds)
+        sys.exit(0)
+    if code != 0:
+        note(f"failed (exit {code})", seconds)
+        tail = "\n".join(log.rstrip().splitlines()[-40:])
+        print(f"factory/checks.sh fails in your worktree (exit {code}). The gate will reject this "
+              f"build. Fix it, or write STATUS: BLOCKED in build.md if you can't.\n\n{tail}",
+              file=sys.stderr)
+        sys.exit(2)
+    note("passed", seconds)
+
+
+def check(job_id, mode="both"):
+    """A builder's own run: the same checks, under the same locks, no gate files.
+
+    The run itself is detached (`--check-child`). This call starts it, or picks up
+    the one in flight, and waits for it until CHECK_WAIT_S from the call's start."""
+    deadline = time.monotonic() + CHECK_WAIT_S
+    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    state_path, log_path, lock_path = _check_paths(job_id)
+    consume = mode == "both"
+    proc = None  # the child, when this call started it
+    with open(lock_path, "w") as lock:  # one call at a time decides whether to start a run
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = _read_state(state_path)
+        if mode == "start" and _in_flight(state) and not state.get("handoff"):
+            die(f"a builder is already waiting for this check; use `gate --check-wait {job_id}` to read it")
+        if mode != "start":
+            _collect(job_id, job, state, before=True, consume=consume)
+        if mode != "wait" and not _in_flight(state):
+            state_path.unlink(missing_ok=True)
+            with open(log_path, "w") as log:
+                args = [sys.executable, str(Path(__file__).resolve()), "--check-child", job_id]
+                if mode == "start":
+                    args.append("--handoff")
+                proc = subprocess.Popen(
+                    args,
+                    cwd=job["worktree"], stdin=subprocess.DEVNULL, stdout=log,
+                    stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(100):  # the child writes its state as its first act
+                if state_path.exists() or proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+        if mode == "start":
+            if not state_path.exists():
+                _log_tail(log_path)
+                die(f"the check run for {job_id} could not start")
+            print(f"check: run handed over for {job_id}. Read it with `gate --check-wait {job_id}`.")
+            return
+    shown = None
+    while True:
+        if proc is not None:
+            proc.poll()  # reap a child that died, so _alive() no longer sees it as a zombie
+        state = _read_state(state_path)
+        if state is None:
+            _log_tail(log_path)
+            if mode == "wait":
+                die(f"no recorded check run for {job_id}")
+            die(f"the check run for {job_id} stopped before it started; its output is above")
+        if not _in_flight(state):
+            with open(lock_path, "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                _collect(job_id, job, _read_state(state_path), before=False, consume=consume)
+            print(f"check: the run for {job_id} ended and another `gate --check` call reported its "
+                  f"result. Run `gate --check {job_id}` again for a fresh run.")
+            sys.exit(AGAIN)
+        if state["status"] != shown:
+            shown = state["status"]
+            if shown == "running":
+                print(f"check: running since {state['running_since']} "
+                      f"(commit {state['commit'][:7]})", flush=True)
+            else:
+                print(f"check: waiting for the job's lock and a checks slot "
+                      f"(started {state['started']})", flush=True)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            where = (", still holding the job's lock and a checks slot" if shown == "running"
+                     else ", and starts once it has the job's lock and a checks slot")
+            command = "--check" if consume else "--check-wait"
+            print(f"check: still {shown} after waiting {CHECK_WAIT_S}s. The run carries on without "
+                  f"you{where}. Run `gate {command} {job_id}` again to keep waiting for it, and don't "
+                  f"start the checks any other way.")
+            sys.exit(AGAIN)
+        time.sleep(min(1, left))
+
+
+def _collect(job_id, job, state, before, consume):
+    """Report a completed run under `.check-run.lock`, optionally consuming its result."""
+    if not state or (consume and state.get("collected")) or _in_flight(state):
+        return
+    state_path, log_path, _ = _check_paths(job_id)
+    if consume:
+        state["collected"] = True
+        _write_state(state_path, state)
+    if state["status"] != "done":
+        _log_tail(log_path)
+        print(f"\ncheck: the run stopped while {state['status']} without recording an exit code "
+              f"(started {state['started']}). Full output: {log_path}")
+        sys.exit(1)
+    sys.stdout.write(log_path.read_text(errors="replace") if log_path.exists() else "")
+    queued = f", queued {state['wait_seconds']}s" if "wait_seconds" in state else ""
+    print(f"\ncheck: checks.sh exit {state['exit']} in {state['seconds']}s "
+          f"(started {state['running_since']}, commit {state['commit'][:7]}){queued}")
+    if before and consume:
+        print(f"check: this run ended at {state['ended']}, before this call started. Its result "
+              f"is reported once: running the same command again starts a fresh run.")
+    head = git(job["worktree"], "rev-parse", "HEAD").strip()
+    if head != state["commit"]:
+        print(f"check: the worktree's HEAD is now {head[:7]}, not the commit this run checked.")
+        if not consume and state["exit"] == 0:
+            sys.exit(1)
+    sys.exit(state["exit"])
+
+
+def check_child(job_id, handoff=False):
+    """The detached `--check` run: take the job's lock and a slot, run checks.sh, record the result."""
+    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    worktree = job["worktree"]
+    state_path, log_path, _ = _check_paths(job_id)
+    state = {"pid": os.getpid(), "status": "waiting", "started": _now(),
+             "round": job["round"], "handoff": handoff}
+    _write_state(state_path, state)
+
+    checked_head = None
+
+    def running():
+        nonlocal checked_head
+        checked_head = clean_head(worktree)
+        state.update(status="running", running_since=_now(),
+                     commit=checked_head or git(worktree, "rev-parse", "HEAD").strip(),
+                     checks_sha=checks_sha())
+        _write_state(state_path, state)
+
+    def record(code, log, seconds):
+        record_pass(job_id, worktree, "check", checked_head, state["checks_sha"], code, seconds,
+                    lambda: log_path.read_text(errors="replace"))
+
+    waits = {}
+    code, log, seconds, _ = run_checks(job_id, worktree, "check", log_file=sys.stdout, waits=waits,
+                                       started=running, after=record)
+    sys.stdout.write(log)
+    sys.stdout.flush()
+    state.update(status="done", exit=code, seconds=seconds, ended=_now(), collected=False,
+                 wait_seconds=round(waits["lock"] + waits["slot"], 2))
+    _write_state(state_path, state)
+
+
+def _check_paths(job_id):
+    folder = FACTORY / "jobs" / job_id
+    return folder / "check-run.json", folder / "check-run.log", folder / ".check-run.lock"
+
+
+def _slot_paths(job_id):
+    folder = FACTORY / "jobs" / job_id
+    return folder / "slot-run.json", folder / "slot-run.log"
+
+
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _read_state(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_state(path, state):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state) + "\n")
+    tmp.replace(path)
+
+
+def _read_slot_state(job_id):
+    return _read_state(_slot_paths(job_id)[0])
+
+
+def _write_slot_state(job_id, state):
+    _write_state(_slot_paths(job_id)[0], state)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _in_flight(state):
+    return bool(state) and state.get("status") != "done" and _alive(state.get("pid", 0))
+
+
+def slot_run(job_id, command, wait=True):
+    """Start a heavy test run detached, optionally waiting for its result."""
+    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    state_path, log_path = _slot_paths(job_id)
+    with open(state_path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = _read_slot_state(job_id)
+        if _in_flight(state):
+            die(f"a slot run for {job_id} is already in flight ({state['command']!r}, "
+                f"{state['status']} since {state['started']}). Wait for it with "
+                f"`gate --slot-wait {job_id}` instead of starting another.")
+        state_path.unlink(missing_ok=True)
+        with open(log_path, "w") as log:
+            args = [sys.executable, str(Path(__file__).resolve()), "--slot-child", job_id, command]
+            if not wait:
+                args.append("--handoff")
+            proc = subprocess.Popen(
+                args,
+                cwd=job["worktree"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True)
+        for _ in range(100):  # the child writes its state as its first act
+            if state_path.exists() or proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        if not state_path.exists():
+            _log_tail(log_path)
+            die(f"the slot run for {job_id} could not start")
+    if wait:
+        slot_wait(job_id)
+    else:
+        print(f"slot: run handed over for {job_id}. Read it with `gate --slot-wait {job_id}`.")
+
+
+def slot_child(job_id, command, handoff=False):
+    """The detached run: queue for a slot, run the command, record the exit code."""
+    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    state = {"pid": os.getpid(), "command": command, "status": "waiting", "started": _now(),
+             "round": job["round"], "handoff": handoff}
+    _write_slot_state(job_id, state)
+    print(f"slot: waiting for the job's lock and a checks slot for {job_id}", flush=True)
+    with open(_slot_paths(job_id)[0].parent / ".checks.lock", "w") as job_lock:
+        queued = time.monotonic()
+        _lock_job(job_lock)
+        with _slot() as slot:
+            _slot_event("acquired", job_id, "slot", slot, time.monotonic() - queued)
+            state.update(status="running", running_since=_now(),
+                         wait_seconds=round(time.monotonic() - queued, 2))
+            _write_slot_state(job_id, state)
+            print("slot: running", flush=True)
+            started = time.monotonic()
+            code = subprocess.run(["bash", "-c", command], cwd=job["worktree"],
+                                  pass_fds=(job_lock.fileno(), slot.fileno())).returncode
+            seconds = round(time.monotonic() - started, 2)
+        _slot_event("released", job_id, "slot", slot)
+    state.update(status="done", exit=code, ended=_now(), seconds=seconds)
+    _write_slot_state(job_id, state)
+
+
+def _log_tail(log_path):
+    lines = log_path.read_text(errors="replace").splitlines() if log_path.exists() else []
+    if len(lines) > SLOT_TAIL:
+        print(f"[{len(lines) - SLOT_TAIL} earlier lines in {log_path}]")
+    print("\n".join(lines[-SLOT_TAIL:]))
+
+
+def slot_wait(job_id):
+    """Wait up to SLOT_WAIT_S for the job's slot run; print its result or say it's still going."""
+    log_path = _slot_paths(job_id)[1]
+    deadline = time.monotonic() + SLOT_WAIT_S
+    shown = None
+    while True:
+        state = _read_slot_state(job_id)
+        if state is None:
+            if log_path.exists():
+                _log_tail(log_path)
+                die(f"the slot run for {job_id} stopped before it started; its output is above")
+            die(f"no slot run for {job_id}. Start one with `gate --slot {job_id} '<command>'`.")
+        if state["status"] == "done":
+            _log_tail(log_path)
+            timing = (f" in {state['seconds']}s, queued {state['wait_seconds']}s"
+                      if "wait_seconds" in state and "seconds" in state else "")
+            print(f"\nslot: {state['command']!r} exit {state['exit']}{timing} "
+                  f"(started {state['started']}, ended {state['ended']}). Full output: {log_path}")
+            sys.exit(state["exit"])
+        if not _alive(state["pid"]):
+            _log_tail(log_path)
+            print(f"\nslot: the run stopped while {state['status']} without recording an exit code. "
+                  f"Full output: {log_path}")
+            sys.exit(1)
+        if state["status"] != shown:
+            shown = state["status"]
+            print(f"slot: {shown} ({state['command']!r}, started {state['started']})", flush=True)
+        if time.monotonic() >= deadline:
+            print(f"slot: still {shown} after waiting {SLOT_WAIT_S}s. It carries on without you: "
+                  f"run `gate --slot-wait {job_id}` to keep waiting, and don't start it again.")
+            sys.exit(AGAIN)
+        time.sleep(5)
+
+
+def main(argv):
+    if argv == ["--hook"]:
+        hook()
+    elif len(argv) == 2 and argv[0] == "--check":
+        check(argv[1])
+    elif len(argv) == 2 and argv[0] in {"--check-start", "--check-wait"}:
+        check(argv[1], mode=argv[0].removeprefix("--check-"))
+    elif len(argv) == 3 and argv[0] == "--slot":
+        slot_run(argv[1], argv[2])
+    elif len(argv) == 3 and argv[0] == "--slot-start":
+        slot_run(argv[1], argv[2], wait=False)
+    elif len(argv) == 2 and argv[0] == "--slot-wait":
+        slot_wait(argv[1])
+    elif argv[:1] == ["--slot-child"] and (len(argv) == 3 or argv[3:] == ["--handoff"]):
+        slot_child(argv[1], argv[2], handoff=len(argv) == 4)
+    elif argv[:1] == ["--check-child"] and (len(argv) == 2 or argv[2:] == ["--handoff"]):
+        check_child(argv[1], handoff=len(argv) == 3)
+    elif len(argv) == 1 and not argv[0].startswith("-"):
+        gate(argv[0], merge=False)
+    elif len(argv) == 2 and argv[1] == "--merge":
+        gate(argv[0], merge=True)
+    else:
+        die(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

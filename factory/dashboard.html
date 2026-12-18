@@ -1,0 +1,1000 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software factory | Altiward</title>
+<script>
+// Resolve the saved preference before the first paint.
+const THEME_KEY = 'factory.theme'
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
+let themePreference = 'system'
+try {
+  const saved = localStorage.getItem(THEME_KEY)
+  if (saved === 'light' || saved === 'dark') themePreference = saved
+} catch {}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = themePreference === 'system'
+    ? (systemTheme.matches ? 'dark' : 'light')
+    : themePreference
+}
+
+applyTheme()
+systemTheme.addEventListener('change', applyTheme)
+</script>
+<style>
+  /* Surface and status tokens follow the console's default (Mono) theme in
+     console/src/styles.css: ink and greys, with colour kept for state.
+     The factory serves this page directly through Python's static server. */
+  :root {
+    color-scheme: light;
+    --background: #f3f3f3;
+    --foreground: #111111;
+    --card: #ffffff;
+    --secondary: #e6e6e6;
+    --muted: #585858;
+    --border: #e2e2e2;
+    --primary: #1d5cb5;
+    --running: #1d5cb5;
+    --success: #0a7242;
+    --warning: #8a5200;
+    --danger: #b8164f;
+    --success-tint: color-mix(in srgb, #0a7242 12%, var(--card));
+    --warning-tint: color-mix(in srgb, #ffb21f 18%, var(--card));
+    --danger-tint: color-mix(in srgb, #b8164f 10%, var(--card));
+    --selection: color-mix(in srgb, var(--primary) 8%, var(--card));
+    --panel-shadow: 0 1px 2px rgb(0 0 0 / .06);
+    --radius-panel: 8px;
+    --radius-control: 6px;
+    --gutter: clamp(16px, 3vw, 40px);
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --background: #0e0e0e;
+    --foreground: #f2f2f2;
+    --card: #171717;
+    --secondary: #2b2b2b;
+    --muted: #a9a9a9;
+    --border: #292929;
+    --primary: #86b4ff;
+    --running: #86b4ff;
+    --success: #4fd391;
+    --warning: #ffc14d;
+    --danger: #ff8294;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font: 14px/1.5 "Inter", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  a { color: var(--primary); text-underline-offset: .18em; }
+
+  .masthead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px 24px;
+    padding: 18px var(--gutter);
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+  }
+  .identity { display: flex; align-items: center; gap: 14px; }
+  .identity img { display: block; object-fit: contain; }
+  .identity .mark-dark, [data-theme="dark"] .identity .mark-light { display: none; }
+  [data-theme="dark"] .identity .mark-dark { display: block; }
+  .identity .product { color: var(--muted); font-size: 12px; font-weight: 600; }
+  h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.025em; line-height: 1.2; }
+  .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; max-width: 100%; }
+  .theme-control { display: flex; align-items: center; gap: 7px; }
+  .toggle, .close, .theme-control select {
+    min-height: 36px;
+    padding: 6px 12px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .theme-control select { border-color: var(--muted); }
+  .toggle:hover, .close:hover, .theme-control select:hover { background: var(--secondary); }
+  .toggle[aria-pressed="true"] { color: var(--primary); background: var(--selection); border-color: var(--primary); }
+  .status { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .status .dot, .pulse {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+  .status .dot { background: var(--success); }
+  .status.error { color: var(--danger); }
+  .status.error .dot { background: var(--danger); }
+  .banner {
+    margin: 16px var(--gutter) 0;
+    padding: 10px 14px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-panel);
+    background: var(--danger-tint);
+    color: var(--danger);
+    overflow-wrap: anywhere;
+  }
+
+  .board {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 12px;
+    padding: 24px var(--gutter);
+    align-items: start;
+  }
+  .board.hide-done .merged-col { display: none; }
+  @media (min-width: 1240px) {
+    .board.hide-done { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  }
+  .col {
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-panel);
+    background: var(--card);
+    box-shadow: var(--panel-shadow);
+  }
+  .col-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 6px;
+    min-height: 64px;
+    padding: 10px 11px;
+    background: linear-gradient(var(--secondary), var(--card));
+    border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-control) var(--radius-control) 0 0;
+  }
+  .col-head h2 { margin: 0; font-size: 14px; font-weight: 700; line-height: 1.2; }
+  .col-head .who { grid-column: 1 / -1; grid-row: 2; color: var(--muted); font-size: 11px; }
+  .col-head .count {
+    grid-column: 2;
+    grid-row: 1;
+    display: grid;
+    place-items: center;
+    min-width: 22px;
+    height: 22px;
+    padding-inline: 4px;
+    border-radius: 50%;
+    background: var(--secondary);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .col-head .count:empty { display: none; }
+  .col.human h2 { color: var(--danger); }
+  .col-cards { display: grid; gap: 8px; padding: 8px; }
+  .empty { padding: 8px 4px; color: var(--muted); font-size: 12px; }
+
+  .card {
+    min-width: 0;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--card);
+    cursor: pointer;
+  }
+  .card:hover { border-color: var(--primary); }
+  .card.human { border-inline-start: 3px solid var(--danger); }
+  .card.done { color: var(--muted); }
+  .card.rejected .feature { text-decoration: line-through; }
+  .card-top { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+  .card-top:has(.flag) { flex-wrap: wrap; }
+  .num { font: 11px/1.5 var(--mono); color: var(--muted); }
+  .card-top .num { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pulse { background: var(--running); animation: pulse 1.6s ease-in-out infinite; }
+  .flag {
+    padding: 1px 5px;
+    border-radius: var(--radius-control);
+    background: var(--danger-tint);
+    color: var(--danger);
+    font-size: 11px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .flag.wait { background: var(--warning-tint); color: var(--warning); }
+  .feature { margin: 0 0 6px; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+  .links, .meta { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 11px; }
+  .meta { margin-top: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .meta .risk-high { color: var(--danger); }
+  .meta .risk-medium { color: var(--warning); }
+  .rounds { display: grid; gap: 4px; margin-top: 8px; }
+  .round { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+  .round .r { margin-right: 2px; color: var(--muted); font: 10px/1 var(--mono); }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 4px;
+    border: 1px dashed var(--muted);
+    border-radius: var(--radius-control);
+    color: var(--muted);
+    font-size: 10px;
+    text-align: center;
+  }
+  .chip.wait { border-color: var(--running); }
+  .chip.PASS, .chip.CHANGES, .chip.FAIL { border-style: solid; border-color: transparent; }
+  .chip.PASS, .verdict.good { background: var(--success-tint); color: var(--success); }
+  .chip.PASS { border-color: var(--success); }
+  .chip.CHANGES, .verdict.warn { background: var(--warning-tint); color: var(--warning); }
+  .chip.FAIL, .verdict.stop { background: var(--danger-tint); color: var(--danger); }
+  .chip.bad { border-color: var(--danger); color: var(--danger); }
+  .chip-symbol { font-weight: 700; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .hint {
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / .55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s;
+  }
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(920px, 100%);
+    background: var(--card);
+    border-left: 1px solid var(--border);
+    box-shadow: -8px 0 32px rgb(0 0 0 / .12);
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    transform: translateX(100%);
+    visibility: hidden;
+    transition: transform .25s ease, visibility 0s .25s;
+  }
+  .open .scrim { opacity: 1; pointer-events: auto; }
+  .open .drawer { transform: none; visibility: visible; transition-delay: 0s; }
+  .d-head {
+    position: relative;
+    padding: 20px 24px 16px;
+    background: linear-gradient(var(--secondary), var(--card));
+    border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere;
+  }
+  .d-head .num, .d-head h2 { margin-right: 68px; }
+  .d-head h2 { margin-block: 5px 8px; font-size: 22px; font-weight: 700; line-height: 1.2; }
+  .close { position: absolute; top: 16px; right: 16px; font-size: 12px; }
+  .d-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); }
+  .files {
+    padding: 12px 10px;
+    overflow-y: auto;
+    background: var(--background);
+    border-right: 1px solid var(--border);
+  }
+  .files .group { margin: 12px 8px 4px; color: var(--muted); font-size: 11px; font-weight: 600; }
+  .files .group:first-child { margin-top: 0; }
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 8px;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-control);
+    color: var(--muted);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  .file:hover { background: var(--secondary); color: var(--foreground); }
+  .file.on { background: var(--selection); color: var(--primary); font-weight: 600; }
+  .file .rn { display: none; }
+  .file-copy { display: grid; min-width: 0; }
+  .file-status { color: var(--muted); font-size: 12px; font-weight: 600; }
+  .file-symbol {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--radius-control);
+    color: var(--muted);
+    font: 700 17px/1 system-ui, sans-serif;
+    text-align: center;
+  }
+  .file-symbol.good { background: var(--success-tint); color: var(--success); border: 1px solid var(--success); }
+  .file-symbol.good + .file-copy .file-status { color: var(--success); }
+  .file-symbol.warn { color: var(--warning); }
+  .file-symbol.stop { color: var(--danger); }
+  .doc { overflow-y: auto; padding: 24px 28px 60px; min-width: 0; }
+
+  .md { max-width: 680px; line-height: 1.65; overflow-wrap: anywhere; }
+  .md h1, .md h2, .md h3, .md h4 { line-height: 1.3; margin: 1.6em 0 .5em; }
+  .md h1 { font-size: 20px; }
+  .md h2 { font-size: 15px; }
+  .md h3 { font-size: 14px; color: var(--muted); }
+  .md > :first-child { margin-top: 0; }
+  .md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 .9em; }
+  .md ul, .md ol { padding-left: 1.3em; }
+  .md li { margin: .2em 0; }
+  .md li.task { list-style: none; margin-left: -1.3em; }
+  .md li.task::before { content: "☐"; margin-right: .5em; color: var(--muted); }
+  .md li.task.done::before { content: "☑"; color: var(--success); }
+  .md code { padding: 1px 5px; border-radius: 4px; background: var(--secondary); font: 12px var(--mono); }
+  .md pre {
+    padding: 12px 14px;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-panel);
+    overflow-x: auto;
+  }
+  .md pre code { padding: 0; background: none; }
+  .md blockquote { padding-left: 12px; border-left: 2px solid var(--border); color: var(--muted); }
+  .md table { border-collapse: collapse; font-size: 13px; display: block; overflow-x: auto; }
+  .md th, .md td { border: 1px solid var(--border); padding: 5px 9px; text-align: left; }
+  .verdict {
+    display: inline-block;
+    margin-bottom: 14px;
+    padding: 4px 10px;
+    border-radius: var(--radius-control);
+    font: 600 12px/1.5 var(--mono);
+  }
+  .verdict + * { margin-top: .4em; }
+  .md .head { margin: -6px 0 14px; color: var(--muted); font: 12px/1.5 var(--mono); white-space: pre-line; }
+  .note { color: var(--muted); font-size: 13px; }
+  .md .summary {
+    margin: 0 0 22px;
+    padding: 12px 16px 4px;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-panel);
+  }
+  .md .summary h2 { margin: 0 0 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .md .summary ul { margin: 0 0 .6em; }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-inline: var(--gutter);
+    padding: 12px 0 24px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12px;
+  }
+  footer code { font: 11px/1.5 var(--mono); }
+  #totals { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 1239px) {
+    .board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @media (max-width: 840px) {
+    .board { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .board { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: 16px; }
+    .d-head { padding: 16px; }
+    .d-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .files {
+      display: flex;
+      gap: 4px;
+      padding: 8px;
+      border-right: 0;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+    }
+    .files .group { display: none; }
+    .file { flex: none; width: auto; white-space: nowrap; }
+    .file .rn { display: inline; }
+    .doc { padding: 18px 16px 48px; }
+  }
+  @media (max-width: 420px) {
+    .board { grid-template-columns: minmax(0, 1fr); }
+    #totals { flex-basis: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse { animation: none; }
+    .scrim, .drawer { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div id="dashboard">
+<header class="masthead">
+  <div class="identity">
+    <img class="mark-light" src="brand/altiward-mark.svg" width="40" height="40" alt="Altiward">
+    <img class="mark-dark" src="brand/altiward-mark-on-dark.svg" width="40" height="40" alt="Altiward">
+    <div>
+      <div class="product">Altiward</div>
+      <h1>Software factory</h1>
+    </div>
+  </div>
+  <div class="tools">
+    <label class="theme-control">Theme
+      <select id="theme">
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+    <button class="toggle" id="hide-done" type="button" aria-pressed="false">Hide done</button>
+    <div class="status" id="status">Connecting…</div>
+  </div>
+</header>
+<div id="banner"></div>
+<main class="board" id="board"></main>
+<footer>
+  <code>/factory run</code>
+  <code>/factory run &lt;n&gt;</code>
+  <code>/factory &lt;anything&gt;</code>
+  <span id="totals"></span>
+</footer>
+</div>
+
+<div id="overlay">
+  <div class="scrim" data-close></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title" inert>
+    <div class="d-head">
+      <div class="num" id="d-num"></div>
+      <h2 id="d-title"></h2>
+      <div class="links" id="d-links"></div>
+      <button class="close" data-close type="button">Close</button>
+    </div>
+    <div class="d-body">
+      <nav class="files" id="d-files" aria-label="Job files"></nav>
+      <article class="doc"><div class="md" id="d-doc"></div></article>
+    </div>
+  </aside>
+</div>
+
+<script>
+const POLL_MS = 2000
+const ROUND_FETCH_LIMIT = 6 // jobs whose round files are fetched at once
+const COLUMNS = [
+  { label: 'Intake', who: 'intake · fable', stages: ['intake', 'needs-info'] },
+  { label: 'Spec', who: 'spec-writer · opus', stages: ['spec', 'depends'] },
+  { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
+  { label: 'Review', who: 'routed reviewers', stages: ['review'] },
+  { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
+  { label: 'Needs human', who: 'you', stages: ['needs-human'], cls: 'human' },
+  { label: 'Done', who: 'merged · rejected', stages: ['merged', 'rejected'], cls: 'merged-col' },
+]
+const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
+const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merging'])
+const SHORT = { code: 'code', ux: 'ux', ui: 'ui', security: 'sec' }
+const OUTCOME_SYMBOLS = { good: '✓', warn: '!', stop: '×', document: '≡', pending: '…', invalid: '?' }
+const ROUND_OUTCOMES = {
+  PASS: ['good', 'Passed'], CHANGES: ['warn', 'Changes requested'], FAIL: ['stop', 'Failed'],
+  pending: ['pending', 'Pending'], invalid: ['invalid', 'Invalid verdict'],
+}
+
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+
+let jobs = []
+let lastRender = ''
+const roundCache = new Map() // "<job>/<n>" -> verdicts that need no refetch
+const knownVerdicts = new Map() // "<job>/<n>" -> last verdicts fetched, drawn while fresh ones load
+let openJobId = null
+let openPath = null
+let openText = null
+let lastFileList = ''
+
+async function fetchText(url) {
+  const res = await fetch(url, { cache: 'no-store' })
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
+  return res.text()
+}
+
+// List the entries in a directory served by python -m http.server.
+// A 404 is a definite answer (null: the directory is missing); any other failure throws.
+async function listDir(dir) {
+  const res = await fetch(dir, { cache: 'no-store' })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`${dir}: HTTP ${res.status}`)
+  const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
+  return new Set([...doc.querySelectorAll('a')].map((a) => decodeURIComponent(a.getAttribute('href'))))
+}
+
+// A 404 is a definite answer (null: the file is missing); any other failure throws.
+async function fetchFirst(url) {
+  const res = await fetch(url, { cache: 'no-store' })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
+  return (await res.text()).split('\n')[0].trim()
+}
+
+// ---- Board ---------------------------------------------------------------
+
+function verdictOf(line) {
+  if (line === null) return 'pending'
+  const m = line.match(/^(?:VERDICT|GATE):\s*(PASS|CHANGES|FAIL)$/)
+  return m ? m[1] : 'invalid'
+}
+
+// A round's verdicts come from its files: the gate first, then each routed reviewer.
+// Lists the round directory first so missing files do not log 404s on every poll.
+// A failed request keeps the last known verdicts and is tried again on the next pass.
+async function roundVerdicts(job, n) {
+  const key = `${job.id}/${n}`
+  if (roundCache.has(key)) return
+  const dir = `jobs/${job.id}/round-${n}/`
+  try {
+    const entries = await listDir(dir)
+    const gateLine = entries?.has('checks.md') ? await fetchFirst(dir + 'checks.md') : null
+    const v = { gate: verdictOf(gateLine), reviews: {} }
+    if (v.gate === 'PASS') {
+      await Promise.all(Object.keys(job.agents?.reviewers || {}).map(async (r) => {
+        const file = `review-${r}.md`
+        v.reviews[r] = verdictOf(entries.has(file) ? await fetchFirst(dir + file) : null)
+      }))
+    }
+    knownVerdicts.set(key, v)
+    const settled = v.gate === 'FAIL' || (v.gate === 'PASS' && Object.values(v.reviews).every((x) => x === 'PASS' || x === 'CHANGES'))
+    const finished = job.stage === 'merged' || job.stage === 'rejected'
+    if (finished || (settled && n < job.round)) roundCache.set(key, v)
+  } catch {}
+}
+
+// Fetch the rounds of every job with a known stage, a few jobs at a time.
+async function fetchRounds() {
+  const queue = jobs.filter((j) => STAGES.has(j.stage)).reverse()
+  const worker = async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      for (let n = 1; n <= job.round; n++) {
+        await roundVerdicts(job, n)
+        scheduleDraw()
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: ROUND_FETCH_LIMIT }, worker))
+}
+
+function chip(label, v, waiting, role, extra = '') {
+  const cls = ['PASS', 'CHANGES', 'FAIL'].includes(v) ? v : v === 'pending' ? (waiting ? 'wait' : '') : 'bad'
+  const [tone, status] = ROUND_OUTCOMES[v]
+  return `<span class="chip ${extra} ${cls}"><span class="chip-symbol" aria-hidden="true">${OUTCOME_SYMBOLS[tone]}</span>
+    <span aria-hidden="true">${esc(label)}</span><span class="sr-only">${esc(role)}: ${status}</span></span>`
+}
+
+function roundRow(job, n, v) {
+  const current = n === job.round
+  const cells = [chip('gate', v.gate, current && job.stage === 'gate', 'gate', 'gate')]
+  if (v.gate === 'PASS') {
+    for (const r of Object.keys(job.agents.reviewers)) {
+      cells.push(chip(SHORT[r] || r, v.reviews[r], current && job.stage === 'review', r))
+    }
+  }
+  return `<div class="round"><span class="r">R${n}</span>${cells.join('')}</div>`
+}
+
+function elapsed(job) {
+  const end = job.ended ? new Date(job.ended) : new Date()
+  const min = Math.max(0, Math.floor((end - new Date(job.started)) / 60000))
+  return min >= 60 ? `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}m` : `${min}m`
+}
+
+// The example jobs keep their issue and PR numbers but have no URLs.
+const link = (url, text) =>
+  url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : `<span>${text}</span>`
+
+function links(job) {
+  const out = [link(job.issue_url, `issue #${job.issue}`)]
+  if (job.pr) out.push(link(job.pr_url, `PR #${job.pr}`))
+  return out.join('')
+}
+
+function card(job, rounds) {
+  const live = LIVE.has(job.stage)
+  const human = job.stage === 'needs-human'
+  const done = job.stage === 'merged' || job.stage === 'rejected'
+  const [num, ...slug] = job.id.split('-')
+  const flag = human ? '<span class="flag">your call</span>'
+    : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
+    : job.stage === 'depends' ? `<span class="flag wait">${job.waiting_on?.length
+      ? `waits on ${esc(job.waiting_on.join(', '))}` : 'ready to build'}</span>`
+    : job.stage === 'rejected' ? '<span class="flag wait">rejected</span>' : ''
+  const risk = job.intake?.risk
+  const meta = [
+    risk ? `<span class="risk-${esc(risk)}">${esc(risk)}</span>` : '',
+    `<span>$${Number(job.cost_usd).toFixed(2)}</span>`,
+    `<span>${elapsed(job)}</span>`,
+  ].join('')
+  return `
+    <article class="card ${human ? 'human' : ''} ${done ? 'done' : ''} ${job.stage}"
+             data-job="${esc(job.id)}" tabindex="0">
+      <div class="card-top">
+        ${live ? '<span class="pulse" role="img" aria-label="Running"></span>' : ''}
+        <span class="num">${esc(num)} · ${esc(slug.join('-'))}</span>
+        ${flag}
+      </div>
+      <p class="feature">${esc(job.title)}</p>
+      <div class="links">${links(job)}</div>
+      ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
+      <div class="meta">${meta}</div>
+      ${human ? `<div class="hint">${job.pr ? `merge PR #${job.pr} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>` : ''}
+    </article>`
+}
+
+let drawQueued = false
+function scheduleDraw() {
+  if (drawQueued) return
+  drawQueued = true
+  requestAnimationFrame(() => { drawQueued = false; render() })
+}
+
+function render() {
+  const problems = []
+  const cards = new Map(COLUMNS.map((c) => [c, []]))
+  for (const job of jobs) {
+    if (!STAGES.has(job.stage)) { problems.push(`Job ${job.id} has unknown stage "${job.stage}"`); continue }
+    const rounds = []
+    for (let n = 1; n <= job.round; n++) {
+      const v = roundCache.get(`${job.id}/${n}`) || knownVerdicts.get(`${job.id}/${n}`)
+      if (v) rounds.push(roundRow(job, n, v))
+    }
+    cards.get(COLUMNS.find((c) => c.stages.includes(job.stage))).push(card(job, rounds))
+  }
+  // Newest first within a column.
+  const html = COLUMNS.map((c) => `
+    <section class="col ${c.cls || ''}">
+      <div class="col-head">
+        <h2>${c.label}</h2><span class="who">${c.who}</span>
+        <span class="count">${cards.get(c).length || ''}</span>
+      </div>
+      <div class="col-cards">
+        ${cards.get(c).reverse().join('') || '<div class="empty">No jobs</div>'}
+      </div>
+    </section>`).join('')
+  const banner = problems.map((p) => `<div class="banner">${esc(p)}</div>`).join('')
+  if (html + banner !== lastRender) {
+    lastRender = html + banner
+    $('board').innerHTML = html
+    $('banner').innerHTML = banner
+  }
+  const running = jobs.filter((j) => LIVE.has(j.stage)).length
+  const cost = jobs.reduce((sum, j) => sum + Number(j.cost_usd), 0)
+  $('totals').textContent = `${running} running · $${cost.toFixed(2)} API-equivalent`
+}
+
+async function poll() {
+  const status = $('status')
+  try {
+    jobs = await loadJobs()
+    render()
+    status.className = 'status'
+    status.innerHTML = `<span class="dot"></span>Updated ${new Date().toLocaleTimeString('en-GB')}`
+    await fetchRounds()
+    if (openJobId) await refreshDrawer()
+  } catch (err) {
+    status.className = 'status error'
+    status.innerHTML = `<span class="dot"></span>${esc(err.message)}`
+  } finally {
+    // scripts/tests/test_factory_dashboard.py is the only user of this hook.
+    if (window.__factoryNextPass) window.__factoryNextPass(poll)
+    else setTimeout(poll, POLL_MS)
+  }
+}
+
+// factory/bin/job writes each jobs/<id>/job.json.
+async function loadJobs() {
+  let listing
+  try { listing = await fetchText('jobs/') } catch { return [] }
+  const doc = new DOMParser().parseFromString(listing, 'text/html')
+  const ids = [...doc.querySelectorAll('a')]
+    .map((a) => decodeURIComponent(a.getAttribute('href')))
+    .filter((h) => h.endsWith('/') && !h.startsWith('.'))
+    .map((h) => h.slice(0, -1))
+    .sort()
+  return Promise.all(ids.map(async (id) => JSON.parse(await fetchText(`jobs/${id}/job.json`))))
+}
+
+// ---- Drawer --------------------------------------------------------------
+
+// python -m http.server serves an HTML index for directories; read its links.
+async function listFiles(dir) {
+  const doc = new DOMParser().parseFromString(await fetchText(dir), 'text/html')
+  const hrefs = [...doc.querySelectorAll('a')].map((a) => decodeURIComponent(a.getAttribute('href')))
+  const out = []
+  for (const h of hrefs) {
+    if (h.endsWith('/')) out.push(...(await listFiles(dir + h)).map((f) => h + f))
+    else if (h.endsWith('.md')) out.push(h)
+  }
+  return out
+}
+
+const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md']
+const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
+
+function fileRank(path) {
+  if (ORDER.includes(path)) return [0, ORDER.indexOf(path), path]
+  const round = path.match(/^round-(\d+)\/(.+)\.md$/)
+  if (round) return [2, Number(round[1]) * 10 + ROUND_ORDER.indexOf(round[2]), path]
+  return [1, 0, path] // intake-<k>.md, feedback-<k>.md
+}
+
+function sortFiles(files) {
+  return files.sort((a, b) => {
+    const [x, y] = [fileRank(a), fileRank(b)]
+    return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2])
+  })
+}
+
+const FILE_OUTCOMES = new Map([
+  ['VERDICT: PASS', ['good', 'Passed']],
+  ['GATE: PASS', ['good', 'Passed']],
+  ['APPROVE', ['good', 'Approved']],
+  ['STATUS: READY', ['good', 'Ready']],
+  ['DECISION: ACCEPT', ['good', 'Accepted']],
+  ['VERDICT: CHANGES', ['warn', 'Changes requested']],
+  ['DECISION: NEEDS-INFO', ['warn', 'Needs information']],
+  ['ESCALATE', ['stop', 'Escalated']],
+  ['REJECTED', ['stop', 'Rejected']],
+  ['STATUS: BLOCKED', ['stop', 'Blocked']],
+  ['VERDICT: FAIL', ['stop', 'Failed']],
+  ['GATE: FAIL', ['stop', 'Failed']],
+  ['DECISION: REJECT', ['stop', 'Rejected']],
+])
+
+function fileOutcome(first) {
+  return FILE_OUTCOMES.get(first.replace(/:\s*/, ': '))
+}
+
+const firstLines = new Map()
+
+async function refreshDrawer() {
+  const job = jobs.find((j) => j.id === openJobId)
+  if (!job) return
+  $('d-num').textContent = `${job.id} · ${job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)} · ${elapsed(job)}`
+  $('d-title').textContent = job.title
+  $('d-links').innerHTML = links(job)
+
+  const base = `jobs/${job.id}/`
+  const files = sortFiles(await listFiles(base))
+  if (!openPath || !files.includes(openPath)) openPath = files[0] || null
+
+  let text = null
+  if (openPath) {
+    text = await fetchText(base + openPath)
+    firstLines.set(base + openPath, text.split('\n')[0].trim())
+  }
+  await Promise.all(files.filter((f) => !firstLines.has(base + f)).map(async (f) => {
+    firstLines.set(base + f, (await fetchText(base + f)).split('\n')[0].trim())
+  }))
+
+  let group = null
+  const fileList = $('d-files')
+  const fileMarkup = files.map((f) => {
+    const g = f.includes('/') ? f.split('/')[0].replace('round-', 'Round ') : 'Job'
+    const head = g !== group ? `<div class="group">${esc(g)}</div>` : ''
+    group = g
+    const round = f.match(/^round-(\d+)\//)
+    const name = round
+      ? `<span class="rn">R${round[1]} </span>${esc(f.split('/')[1].replace(/^review-|\.md$/g, ''))}`
+      : esc(f)
+    const [tone, label] = fileOutcome(firstLines.get(base + f) || '') || ['document', 'Document']
+    return `${head}<button type="button" class="file ${f === openPath ? 'on' : ''}" data-file="${esc(f)}"${f === openPath ? ' aria-current="true"' : ''}>
+      <span class="file-symbol ${tone}" aria-hidden="true">${OUTCOME_SYMBOLS[tone]}</span>
+      <span class="file-copy"><span>${name}</span> <span class="file-status">${label}</span></span></button>`
+  }).join('') || '<div class="empty">No files yet.</div>'
+  if (fileMarkup !== lastFileList) {
+    const focusedPath = document.activeElement.dataset.file
+    fileList.innerHTML = fileMarkup
+    lastFileList = fileMarkup
+    if (focusedPath) fileList.querySelector(`[data-file="${CSS.escape(focusedPath)}"]`)?.focus()
+  }
+
+  if (text !== openText) {
+    openText = text
+    $('d-doc').innerHTML = text === null ? '<p class="note">Intake hasn’t written anything yet.</p>' : markdown(text)
+  }
+}
+
+const drawer = document.querySelector('.drawer')
+
+async function openDrawer(id) {
+  const job = jobs.find((item) => item.id === id)
+  if (!job) return
+  openJobId = id
+  openPath = null
+  openText = undefined
+  $('d-title').textContent = job.title
+  $('dashboard').inert = true
+  drawer.inert = false
+  document.body.classList.add('open')
+  drawer.querySelector('.close').focus()
+  try {
+    await refreshDrawer()
+  } catch (err) {
+    $('d-doc').innerHTML = `<p class="note">${esc(err.message)}</p>`
+  }
+}
+
+function closeDrawer() {
+  if (openJobId === null) return
+  const id = openJobId
+  openJobId = null
+  drawer.inert = true
+  $('dashboard').inert = false
+  document.body.classList.remove('open')
+  document.querySelector(`[data-job="${CSS.escape(id)}"]`)?.focus()
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('a')) return
+  const cardEl = e.target.closest('[data-job]')
+  if (cardEl) return openDrawer(cardEl.dataset.job)
+  const fileEl = e.target.closest('[data-file]')
+  if (fileEl) {
+    openPath = fileEl.dataset.file
+    openText = undefined
+    $('d-doc').parentElement.scrollTop = 0
+    return refreshDrawer()
+  }
+  if (e.target.closest('[data-close]')) closeDrawer()
+})
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') return closeDrawer()
+  const cardEl = e.target.closest?.('[data-job]')
+  if (e.target === cardEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer(cardEl.dataset.job) }
+})
+
+// ---- Markdown (just enough for the factory's files) ---------------------
+
+function inline(s) {
+  const codes = []
+  s = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`)
+  s = s
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\(((?:https?:\/\/|\.{0,2}\/|#)[^)\s]*)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`)
+}
+
+// Every step's file has a `## Summary` of a few bullets; show it first, in a box.
+function splitSummary(lines) {
+  const start = lines.findIndex((l) => /^##\s+Summary\s*$/.test(l))
+  if (start === -1) return { lines, summary: null }
+  let end = start + 1
+  while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++
+  return {
+    lines: [...lines.slice(0, start), ...lines.slice(end)],
+    summary: lines.slice(start + 1, end).join('\n'),
+  }
+}
+
+function markdown(src) {
+  const split = splitSummary(src.replace(/\r/g, '').split('\n'))
+  const lines = split.lines
+  let i = 0
+  let html = ''
+  const first = (lines[0] || '').trim()
+  const t = fileOutcome(first)?.[0]
+  if (t) {
+    html += `<div class="verdict ${t}">${esc(first)}</div>`
+    i = 1
+    // The rest of a KEY: value header block (intake.md, checks.md).
+    const extra = []
+    while (i < lines.length && /^[A-Z-]+:\s/.test(lines[i])) extra.push(lines[i++])
+    if (extra.length) html += `<div class="head">${esc(extra.join('\n'))}</div>`
+  }
+  if (split.summary !== null) html += `<section class="summary"><h2>Summary</h2>${markdown(split.summary)}</section>`
+
+  const isList = (l) => /^\s*([-*+]|\d+\.)\s+/.test(l)
+  const isBlockStart = (l) => /^(#{1,6}\s|```|\s*>|\|)/.test(l) || isList(l)
+
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) { i++; continue }
+
+    if (line.startsWith('```')) {
+      const body = []
+      i++
+      while (i < lines.length && !lines[i].startsWith('```')) body.push(lines[i++])
+      i++
+      html += `<pre><code>${esc(body.join('\n'))}</code></pre>`
+      continue
+    }
+    const h = line.match(/^(#{1,6})\s+(.*)$/)
+    if (h) { const n = Math.min(h[1].length, 4); html += `<h${n}>${inline(h[2])}</h${n}>`; i++; continue }
+
+    if (/^\s*>/.test(line)) {
+      const body = []
+      while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''))
+      html += `<blockquote>${markdown(body.join('\n'))}</blockquote>`
+      continue
+    }
+    if (line.startsWith('|')) {
+      const rows = []
+      while (i < lines.length && lines[i].startsWith('|')) rows.push(lines[i++])
+      const cells = (r) => r.replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim()))
+      const body = rows.filter((r) => !/^\|[\s:|-]+\|$/.test(r))
+      html += '<table>' + body.map((r, n) => `<tr>${cells(r).map((c) => n ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('') + '</table>'
+      continue
+    }
+    if (isList(line)) {
+      const ordered = /^\s*\d+\./.test(line)
+      const items = []
+      while (i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
+        const l = lines[i++]
+        if (isList(l)) items.push({ indent: l.match(/^\s*/)[0].length, lines: [l.replace(/^\s*([-*+]|\d+\.)\s+/, '')] })
+        else {
+          // A continuation that starts with a field label (`What:`, `Blocked by:`,
+          // `Recommended:`) starts a new line; one that wraps a sentence doesn't.
+          const item = items[items.length - 1]
+          const t = l.trim()
+          if (/^[A-Z][A-Za-z ]{0,24}:\s/.test(t)) item.lines.push(t)
+          else item.lines[item.lines.length - 1] += ' ' + t
+        }
+      }
+      const lis = items.map(({ indent, lines: parts }) => {
+        const task = parts[0].match(/^\[([ xX])\]\s+(.*)$/)
+        if (task) parts[0] = task[2]
+        const body = parts.map(inline).join('<br>')
+        const style = indent ? ` style="margin-left:${indent * 0.6}em"` : ''
+        return task
+          ? `<li class="task ${task[1] === ' ' ? '' : 'done'}"${style}>${body}</li>`
+          : `<li${style}>${body}</li>`
+      }).join('')
+      html += ordered ? `<ol>${lis}</ol>` : `<ul>${lis}</ul>`
+      continue
+    }
+    const para = []
+    while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) para.push(lines[i++])
+    html += `<p>${inline(para.join(' '))}</p>`
+  }
+  return html
+}
+
+// ---- Hide done -----------------------------------------------------------
+
+// Remembered per browser. Storage can be unavailable, so the board works without it.
+const HIDE_DONE_KEY = 'factory.hideDone'
+
+function setHideDone(on) {
+  $('board').classList.toggle('hide-done', on)
+  $('hide-done').setAttribute('aria-pressed', String(on))
+  try { localStorage.setItem(HIDE_DONE_KEY, on ? '1' : '0') } catch {}
+}
+
+$('hide-done').addEventListener('click', () => setHideDone(!$('board').classList.contains('hide-done')))
+try { if (localStorage.getItem(HIDE_DONE_KEY) === '1') setHideDone(true) } catch {}
+
+const themeSelect = $('theme')
+themeSelect.value = themePreference
+themeSelect.addEventListener('change', () => {
+  themePreference = themeSelect.value
+  applyTheme()
+  try { localStorage.setItem(THEME_KEY, themePreference) } catch {}
+})
+
+poll()
+</script>
+</body>
+</html>
