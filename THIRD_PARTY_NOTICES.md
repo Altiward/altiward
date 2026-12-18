@@ -40,7 +40,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### github.com/coreos/go-oidc/v3 v3.21.0
+### github.com/coreos/go-oidc/v3 v3.22.0
 
 ```
 Apache License
@@ -246,7 +246,7 @@ Apache License
    limitations under the License.
 ```
 
-### github.com/go-jose/go-jose/v4 v4.1.7
+### github.com/go-jose/go-jose/v4 v4.1.8
 
 ```
 Apache License
@@ -538,7 +538,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### github.com/jackc/pgx/v5 v5.12.0
+### github.com/jackc/pgx/v5 v5.13.0
 
 ```
 Copyright (c) 2013-2021 Jack Christensen
@@ -592,7 +592,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### golang.org/x/oauth2 v0.37.0
+### golang.org/x/oauth2 v0.38.0
 
 ```
 Copyright 2009 The Go Authors.
@@ -690,7 +690,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Console
 
-### @fontsource/inter 5.3.0
+### @fontsource/inter 5.3.2
 
 ```
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
@@ -788,7 +788,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### @fontsource/jetbrains-mono 5.3.0
+### @fontsource/jetbrains-mono 5.3.1
 
 ```
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) JetBrainsMono-Italic[wght].ttf: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
@@ -912,7 +912,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### @types/react 19.3.0
+### @types/react 19.3.3
 
 ```
 MIT License
@@ -1073,7 +1073,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### react-router 8.5.1
+### react-router 8.5.4
 
 ```
 MIT License

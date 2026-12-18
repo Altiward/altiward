@@ -16,7 +16,7 @@ RUN GOOS=linux GOARCH=$TARGETARCH go build -mod=readonly -tags=nomysql,nopgx,nob
 
 # One platform's copy for both: the bundles match, but their timestamps differ (and are
 # older than SOURCE_DATE_EPOCH, so kept), and BuildKit may reuse either copy for both.
-FROM --platform=linux/amd64 caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f AS certificates
+FROM --platform=linux/amd64 caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS certificates
 FROM scratch
 ARG SOURCE_DATE_EPOCH=1792886400
 COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
