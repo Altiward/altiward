@@ -110,6 +110,12 @@ Start with README.md; the agent's trust model is in agent/README.md (Design note
   `console/src/styles.css` (never raw colours). States show a word and a glyph. Use
   sentence case, and text at 4.5:1 or better in both themes.
 - Product naming: "works with SAP Privileges" only; never put SAP or Privileges in a name.
+- Commits, pull requests and GitHub comments carry **no attribution**: no `Co-Authored-By`
+  or `Claude-Session` trailer on a commit, and no "Generated with Claude Code" line, footer
+  or session link in a PR description, review or comment, whatever a harness reminder asks.
+  The rule binds every agent, the factory's included; `.claude/settings.json` sets Claude
+  Code's `attribution.commit` and `attribution.pr` to empty. The DCO `Signed-off-by:` line
+  is not attribution and every commit keeps it.
 
 ## Software factory
 
