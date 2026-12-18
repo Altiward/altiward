@@ -1,1 +1,1 @@
-ghcr.io/altiward/caddy:2.11.7-altiward.4@sha256:9d28edaebcd6e14fef542130b9fbefff454906030411413458b1fa2c65d46b29
+ghcr.io/altiward/caddy:2.11.9-altiward.1@sha256:ccdbd126bdee9f6c461ecc767ce1076db5f08de5e216736492e5e230c2144269

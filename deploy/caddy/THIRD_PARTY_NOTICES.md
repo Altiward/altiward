@@ -1628,7 +1628,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### github.com/caddyserver/caddy/v2 v2.11.7
+### github.com/caddyserver/caddy/v2 v2.11.9
 
 ```
 Apache License
@@ -2658,7 +2658,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### github.com/go-chi/chi/v5 v5.3.2
+### github.com/go-chi/chi/v5 v5.4.0
 
 ```
 Copyright (c) 2015-present Peter Kieltyka (https://github.com/pkieltyka), Google Inc.
@@ -4749,7 +4749,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### github.com/klauspost/compress v1.20.1
+### github.com/klauspost/compress v1.20.2
 
 ```
 Copyright (c) 2012 The Go Authors. All rights reserved.
@@ -11479,7 +11479,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel v1.46.0
+### go.opentelemetry.io/otel v1.47.0
 
 ```
 Apache License
@@ -14311,7 +14311,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel/log v0.22.0
+### go.opentelemetry.io/otel/log v1.47.0
 
 ```
 Apache License
@@ -14547,7 +14547,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel/metric v1.46.0
+### go.opentelemetry.io/otel/metric v1.47.0
 
 ```
 Apache License
@@ -14783,7 +14783,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel/sdk v1.46.0
+### go.opentelemetry.io/otel/sdk v1.47.0
 
 ```
 Apache License
@@ -15019,7 +15019,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel/sdk/log v0.22.0
+### go.opentelemetry.io/otel/sdk/log v1.47.0
 
 ```
 Apache License
@@ -15255,7 +15255,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel/sdk/metric v1.46.0
+### go.opentelemetry.io/otel/sdk/metric v1.47.0
 
 ```
 Apache License
@@ -15491,7 +15491,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### go.opentelemetry.io/otel/trace v1.46.0
+### go.opentelemetry.io/otel/trace v1.47.0
 
 ```
 Apache License
@@ -16289,7 +16289,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### golang.org/x/crypto v0.58.0
+### golang.org/x/crypto v0.60.0
 
 ```
 Copyright 2009 The Go Authors.
@@ -16321,7 +16321,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/crypto/x509roots/fallback v0.0.0-20260929172509-b39ff6d641ec
+### golang.org/x/crypto/x509roots/fallback v0.0.0-20261030153154-30a33513ff6d
 
 ```
 Copyright 2009 The Go Authors.
@@ -16385,7 +16385,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/net v0.62.0
+### golang.org/x/net v0.64.0
 
 ```
 Copyright 2009 The Go Authors.
@@ -16449,7 +16449,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/sync v0.24.0
+### golang.org/x/sync v0.25.0
 
 ```
 Copyright 2009 The Go Authors.
@@ -16481,7 +16481,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/sys v0.49.0
+### golang.org/x/sys v0.50.0
 
 ```
 Copyright 2009 The Go Authors.
@@ -16513,7 +16513,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/term v0.47.0
+### golang.org/x/term v0.48.0
 
 ```
 Copyright 2009 The Go Authors.
@@ -16545,7 +16545,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/text v0.43.0
+### golang.org/x/text v0.44.0
 
 ```
 Copyright 2009 The Go Authors.
