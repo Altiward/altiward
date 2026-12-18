@@ -47,7 +47,7 @@ var version = '1.2.0'
 var image = 'ghcr.io/altiward/altiward-api:${version}'
 // Rebuilt with patched dependencies, scanned and published by each server release.
 // Compose uses the same reviewed digest (deploy/caddy/README.md).
-var caddyImage = 'ghcr.io/altiward/caddy:2.11.9-altiward.1@sha256:ccdbd126bdee9f6c461ecc767ce1076db5f08de5e216736492e5e230c2144269'
+var caddyImage = 'ghcr.io/altiward/caddy:2.11.9-altiward.1@sha256:0d930a6d81808b956c2f7f0cd61e9b06489264c945eea3e3da86bce35cadb731'
 
 var suffix = uniqueString(resourceGroup().id, namePrefix)
 var names = {
